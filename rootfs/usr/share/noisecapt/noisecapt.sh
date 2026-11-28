@@ -36,7 +36,6 @@ if (( CLEANUPINT < 1 )); then CLEANUPINT=10; fi
 # can't write to the directory, it will silently fail / appear to do nothing
 OUTFILE="/run/noisecapt/noisecapt-"
 OUTFILEEXT=".log"
-TEMPFILE="/run/noisecapt/noisecapt.tmp"
 # If you don't want logging, simply set  the VERBOSE=1 line below to VERBOSE=0
 VERBOSE=1
 LOOPCOUNTER=0
@@ -156,71 +155,31 @@ while true; do
     fi
     LOG "Today's log has $LOGLINES lines"
 
-    # create a TMP file with the records we need
-    if (( ONEHOUR > LOGLINES )); then
-        # we have too few records in today's log and we need a few from yesterday's log if it exists
-        if [[ -f "$LOGYSTRDAY" ]]; then
-            (( UNDERFLOW="$ONEHOUR - $LOGLINES" ))
-            tail --lines="$UNDERFLOW" "$LOGYSTRDAY" > $TEMPFILE
-            if [[ -f "LOGTODAY" ]]; then
-                cat "$LOGTODAY" >> $TEMPFILE
+    # Feed only the last hour of samples to a single awk pass, topped up from
+    # yesterday's log in the first hour after midnight. The current sample is
+    # seeded into the accumulators so the averages include it before it is
+    # written to the log. This replaces a line-by-line bash read of the entire
+    # day log, whose CPU cost grew with the log all day.
+    read -r ONEMINAVG FIVEMINAVG TENMINAVG ONEHRAVG < <(
+        {
+            if (( LOGLINES >= ONEHOUR )); then
+                tail --lines="$ONEHOUR" "$LOGTODAY"
+            else
+                (( LOGLINES > 0 )) && cat "$LOGTODAY"
+                [[ -f "$LOGYSTRDAY" ]] && tail --lines="$(( ONEHOUR - LOGLINES ))" "$LOGYSTRDAY"
             fi
-        elif  [[ -f "$LOGTODAY" ]]; then
-            # yesterday's file doesn't exist and we'll have to make do with today's
-            cat "$LOGTODAY" > $TEMPFILE
-        fi
-    elif [[ -f "$LOGTODAY" ]]; then
-        # we need $LOGLINES records from the $LOGTODAY
-        tail --lines="$LOGLINES" "$LOGTODAY" > $TEMPFILE
-    fi
-
-    # there is a chance that no $TEMPFILE was created if there was no logfile
-    # for either today or yesterday, so let's touch the file so we can be sure
-    # it exists
-    touch $TEMPFILE
-
-    # Now we can read the TEMPFILE and determine the averages
-    (( ONEMINCT = 1 ))
-    (( FIVEMINCT = 1 ))
-    (( TENMINCT = 1 ))
-    (( ONEHRCT = 1 ))
-
-    (( ONEMINTL = LEVEL ))
-    (( FIVEMINTL = LEVEL ))
-    (( TENMINTL = LEVEL ))
-    (( ONEHRTL = LEVEL ))
-
-    if [[ -f $TEMPFILE ]]; then
-        while IFS= read -r ONELINE; do
-            # split $LINE into an array:
-            unset LINE
-            IFS=',' read -ra LINE <<< "$ONELINE"
-            if (( AUDIOTIME - LINE[0] < 3600 )); then
-                (( ONEHRCT++ )) || true
-                (( ONEHRTL += LINE[1] ))
-            fi
-            if (( AUDIOTIME - LINE[0] < 600 )); then
-                (( TENMINCT++ )) || true
-                (( TENMINTL += LINE[1] ))
-            fi
-
-            if (( AUDIOTIME - LINE[0] < 300 )); then
-                (( FIVEMINCT++ )) || true
-                (( FIVEMINTL += LINE[1] ))
-            fi
-
-            if (( AUDIOTIME - LINE[0] < 60 )); then
-                (( ONEMINCT++ )) || true
-                (( ONEMINTL += LINE[1] ))
-            fi
-
-        done < "$TEMPFILE"
-    fi
-
-    (( ONEMINAVG = ONEMINTL / ONEMINCT ))
-    (( FIVEMINAVG = FIVEMINTL / FIVEMINCT ))
-    (( TENMINAVG = TENMINTL / TENMINCT ))
-    (( ONEHRAVG = ONEHRTL / ONEHRCT ))
+        } | awk -F, -v t="$AUDIOTIME" -v l="$LEVEL" '
+            BEGIN { m = f = te = h = 1; ms = fs = tes = hs = l }
+            $1 ~ /^[0-9]+$/ && $2 ~ /^-?[0-9]+$/ {
+                d = t - $1
+                if (d < 3600) { h++;  hs  += $2 }
+                if (d < 600)  { te++; tes += $2 }
+                if (d < 300)  { f++;  fs  += $2 }
+                if (d < 60)   { m++;  ms  += $2 }
+            }
+            END { printf "%d %d %d %d\n", int(ms/m), int(fs/f), int(tes/te), int(hs/h) }
+        '
+    )
 
     # Now we have all the averages, we can write them to the file
     printf "%s,%s,%s,%s,%s,%s\n" "$AUDIOTIME" "$LEVEL" "$ONEMINAVG" "$FIVEMINAVG" "$TENMINAVG" "$ONEHRAVG" >> "$LOGTODAY"
