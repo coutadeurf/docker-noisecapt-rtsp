@@ -40,6 +40,12 @@ RUN set -x && \
 # Last, copy ROOTFS into place and install the lighttpd Mod:
 COPY rootfs/ /
 
+# The GitHub file push API cannot set the executable bit, so tooling pushes
+# can land noisecapt.sh as mode 644 (git commit 74798e9), which made the s6
+# overlay fail to start the service ('Permission denied' crash loop).
+# COPY preserves the mode recorded in git, so force the bit at build time.
+RUN chmod a+x /usr/share/noisecapt/noisecapt.sh
+
 ENTRYPOINT [ "/init" ]
 
 EXPOSE 80
